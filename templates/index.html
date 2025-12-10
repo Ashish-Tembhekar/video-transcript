@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Video Transcriber</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body>
+    <div class="container">
+        <header>
+            <h1>Video Transcriber</h1>
+            <p>Generate Audio Subtitles for your videos in any language, Powered by OpenAI Whisper.</p>
+        </header>
+
+        <div class="upload-section" id="upload-section">
+            <input type="file" id="file-input" accept="video/*" />
+            <label for="file-input" class="file-label">Select Video File</label>
+            <div id="file-name"></div>
+            <button id="start-btn" class="btn" disabled>Start Transcription</button>
+        </div>
+
+        <div class="logs-container" id="logs-container">
+            <div class="log-header">Activity Log</div>
+            <pre id="logs"></pre>
+        </div>
+
+        <div id="player-section" class="hidden">
+            <h2>Result & Editor</h2>
+            <div class="result-container">
+                <div class="video-box">
+                    <video id="local-video" controls width="100%">
+                        <track id="subtitle-track" label="English" kind="subtitles" srclang="en" default>
+                    </video>
+                </div>
+                <div class="editor-box">
+                    <h3>Subtitle Editor</h3>
+                    <textarea id="vtt-editor" spellcheck="false" placeholder="Subtitles will appear here..."></textarea>
+                </div>
+            </div>
+
+            <div class="controls">
+                <a id="download-link" class="btn" download>Download Subtitles</a>
+                <button onclick="location.reload()" class="btn btn-secondary">Start Over</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- COOP/COEP are required for SharedArrayBuffer which ffmpeg.wasm uses -->
+    <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.11.0/dist/ffmpeg.min.js"></script>
+    <script>
+        const { createFFmpeg, fetchFile } = FFmpeg;
+        const ffmpeg = createFFmpeg({ log: true });
+
+        const fileInput = document.getElementById('file-input');
+        const fileNameDisplay = document.getElementById('file-name');
+        const startBtn = document.getElementById('start-btn');
+        const logs = document.getElementById('logs');
+        const uploadSection = document.getElementById('upload-section');
+        const playerSection = document.getElementById('player-section');
+        const localVideo = document.getElementById('local-video');
+        const subtitleTrack = document.getElementById('subtitle-track');
+        const downloadLink = document.getElementById('download-link');
+        const vttEditor = document.getElementById('vtt-editor');
+
+        function log(message) {
+            logs.textContent += message + '\n';
+            logs.scrollTop = logs.scrollHeight;
+        }
+
+        // Live Preview Logic
+        vttEditor.addEventListener('input', () => {
+            const content = vttEditor.value;
+            const blob = new Blob([content], { type: 'text/vtt' });
+            const url = URL.createObjectURL(blob);
+
+            // Update Video Track
+            subtitleTrack.src = url;
+
+            // Update Download Link
+            downloadLink.href = url;
+        });
+
+        fileInput.addEventListener('change', () => {
+            if (fileInput.files.length > 0) {
+                fileNameDisplay.textContent = fileInput.files[0].name;
+                startBtn.disabled = false;
+            }
+        });
+
+        startBtn.addEventListener('click', async () => {
+            const file = fileInput.files[0];
+            if (!file) return;
+
+            startBtn.disabled = true;
+            logs.textContent = '';
+
+            try {
+                log('Loading ffmpeg-core...');
+                if (!ffmpeg.isLoaded()) {
+                    await ffmpeg.load();
+                }
+                log('FFmpeg loaded.');
+
+                const videoName = 'input_video';
+                const audioName = 'output_audio.wav';
+
+                log('Reading file...');
+                ffmpeg.FS('writeFile', videoName, await fetchFile(file));
+
+                log('Extracting audio from video...');
+                await ffmpeg.run('-i', videoName, '-vn', '-acodec', 'pcm_s16le', '-ar', '16000', '-ac', '1', audioName);
+
+                log('Audio extracted.');
+                const data = ffmpeg.FS('readFile', audioName);
+                const audioBlob = new Blob([data.buffer], { type: 'audio/wav' });
+
+                // Chunked Upload Logic
+                const CHUNK_SIZE = 1 * 1024 * 1024; // 1MB chunks to be safe
+                const totalSize = audioBlob.size;
+                const totalChunks = Math.ceil(totalSize / CHUNK_SIZE);
+                const filename = file.name.replace(/\.[^/.]+$/, "") + ".wav";
+
+                log(`Uploading audio (${(totalSize / 1024 / 1024).toFixed(2)} MB) in ${totalChunks} chunks...`);
+
+                let result;
+                for (let i = 0; i < totalChunks; i++) {
+                    const start = i * CHUNK_SIZE;
+                    const end = Math.min(start + CHUNK_SIZE, totalSize);
+                    const chunk = audioBlob.slice(start, end);
+
+                    const formData = new FormData();
+                    formData.append('file', chunk, filename);
+                    formData.append('filename', filename);
+                    formData.append('chunk_index', i);
+                    formData.append('is_last', i === totalChunks - 1);
+
+                    log(`Uploading chunk ${i + 1}/${totalChunks}...`);
+
+                    const response = await fetch('/upload', {
+                        method: 'POST',
+                        body: formData
+                    });
+
+                    if (!response.ok) {
+                        let errMsg = 'Server Error';
+                        try {
+                            const err = await response.json();
+                            errMsg = err.message;
+                        } catch (e) {
+                            errMsg = await response.text();
+                        }
+                        throw new Error(`Upload failed at chunk ${i + 1}: ${errMsg}`);
+                    }
+
+                    const jsonRes = await response.json();
+                    if (i === totalChunks - 1) {
+                        result = jsonRes;
+                    }
+                }
+
+                log('All chunks uploaded.');
+                log('Transcription processing (CPU mode)...');
+
+                if (result) {
+                    log('Transcription complete!');
+
+                    try {
+                        ffmpeg.FS('unlink', videoName);
+                        ffmpeg.FS('unlink', audioName);
+                    } catch (e) { }
+
+                    // Setup Player
+                    uploadSection.classList.add('hidden');
+                    playerSection.classList.remove('hidden');
+
+                    const videoURL = URL.createObjectURL(file);
+                    localVideo.src = videoURL;
+
+                    // Fetch VTT content
+                    try {
+                        const vttResponse = await fetch(result.vtt_url);
+                        const vttText = await vttResponse.text();
+                        vttEditor.value = vttText;
+                        vttEditor.dispatchEvent(new Event('input')); // Set initial blob
+
+                        downloadLink.download = result.filename.replace('.wav', '.vtt');
+                    } catch (err) {
+                        log('Error fetching VTT: ' + err.message);
+                    }
+
+                    log('Done.');
+                }
+
+            } catch (error) {
+                log('ERROR: ' + error.message);
+                console.error(error);
+                alert('An error occurred: ' + error.message);
+                startBtn.disabled = false;
+            }
+        });
+    </script>
+</body>
+
+</html>

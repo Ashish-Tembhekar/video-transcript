@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Video Player</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap" rel="stylesheet">
+</head>
+
+<body>
+    <div class="container player-container">
+        <header>
+            <h1>{{ video_file }}</h1>
+            <a href="/" class="btn btn-secondary">← Transcribe Another</a>
+        </header>
+
+        <div class="video-wrapper">
+            <video id="videoPlayer" controls preload="metadata">
+                <source src="{{ url_for('uploaded_file', filename=video_file) }}" type="video/mp4">
+                <track label="English" kind="subtitles" srclang="en"
+                    src="{{ url_for('uploaded_file', filename=subtitle_file) }}" default>
+                Your browser does not support the video tag.
+            </video>
+        </div>
+
+        <div class="controls">
+            <a href="{{ url_for('download_file', filename=subtitle_file) }}" class="btn btn-primary">Download Subtitles
+                (.vtt)</a>
+        </div>
+    </div>
+</body>
+
+</html>
